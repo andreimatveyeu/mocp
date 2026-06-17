@@ -369,6 +369,30 @@ void out_buf_stop (struct out_buf *buf)
 	UNLOCK (buf->mutex);
 }
 
+/* Unblock a thread that is currently waiting in out_buf_put() so that it
+ * returns immediately, by marking the buffer stopped and waking the writer.
+ *
+ * This is needed because out_buf_put() blocks on ready_cond while the buffer
+ * is full, and during a pause the read thread has closed the device and is no
+ * longer draining the buffer.  In that situation a stop/next/previous request
+ * cannot be noticed by the decoder thread (it is stuck inside out_buf_put(),
+ * not waiting on request_cond), so the player thread never exits and
+ * audio_stop()'s pthread_join() - and with it the whole server - hangs.
+ *
+ * Unlike out_buf_stop(), this does not touch the audio device and does not
+ * wait for the read thread to acknowledge; the player thread still performs
+ * the full out_buf_stop() handshake afterwards when it processes the request. */
+void out_buf_abort (struct out_buf *buf)
+{
+	assert (buf != NULL);
+
+	logit ("aborting the buffer");
+	LOCK (buf->mutex);
+	buf->stop = 1;
+	pthread_cond_broadcast (&buf->ready_cond);
+	UNLOCK (buf->mutex);
+}
+
 /* Reset the buffer state: this can by called ONLY when the buffer is stopped
  * and buf_put is not used! */
 void out_buf_reset (struct out_buf *buf)

@@ -503,6 +503,11 @@ void audio_stop ()
 		stop_playing = 1;
 		UNLOCK (request_mtx);
 		player_stop ();
+		/* The decoder thread may be blocked in out_buf_put() (the output
+		 * buffer is full and, while paused, the read thread isn't
+		 * draining it).  Unblock it so it can see the stop request,
+		 * otherwise the pthread_join() below would deadlock. */
+		out_buf_abort (out_buf);
 		logit ("pthread_join (playing_thread, NULL)");
 		rc = pthread_join (playing_thread, NULL);
 		if (rc != 0)
@@ -591,6 +596,7 @@ void audio_next ()
 	if (play_thread_running) {
 		play_next = 1;
 		player_stop ();
+		out_buf_abort (out_buf);
 	}
 }
 
@@ -599,6 +605,7 @@ void audio_prev ()
 	if (play_thread_running) {
 		play_prev = 1;
 		player_stop ();
+		out_buf_abort (out_buf);
 	}
 }
 

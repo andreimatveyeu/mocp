@@ -529,7 +529,19 @@ static void decode_loop (const struct decoder *f, void *decoder_data,
 					&& options_get_bool("Precache")
 					&& options_get_bool("AutoNext"))
 				start_precache (&precache, next_file);
-			pthread_cond_wait (&request_cond, &request_cond_mtx);
+			/* Only wait if no request is pending.  request is checked
+			 * here while holding request_cond_mtx, the same mutex
+			 * player_stop()/player_seek()/... hold when signalling, so
+			 * the check and the wait are atomic with respect to the
+			 * signal.  Without this, a request raised while we were
+			 * busy decoding (rather than parked on the cond) would be
+			 * signalled to nobody and lost: we would then block here
+			 * forever, decode_loop would never see REQ_STOP, and
+			 * audio_stop()'s pthread_join() would hang the whole
+			 * server.  This is the long-standing "MOC hangs when
+			 * starting a track after pause/stop" deadlock. */
+			if (request == REQ_NOTHING)
+				pthread_cond_wait (&request_cond, &request_cond_mtx);
 			UNLOCK (request_cond_mtx);
 		}
 		else
