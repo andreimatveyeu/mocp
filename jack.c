@@ -236,6 +236,7 @@ static int moc_jack_play (const char *buff, const size_t size)
 {
 	size_t remain = size;
 	size_t pos = 0;
+	int stalled = 0;
 
 	if (jack_shutdown) {
 		logit ("Refusing to play, because there is no client thread.");
@@ -258,6 +259,7 @@ static int moc_jack_play (const char *buff, const size_t size)
 				> sizeof(jack_default_audio_sample_t)) {
 			size_t to_write;
 
+			stalled = 0;
 			space *= 2; /* we have 2 channels */
 			debug ("Space in the ringbuffer: %zu bytes", space);
 
@@ -284,9 +286,27 @@ static int moc_jack_play (const char *buff, const size_t size)
 			}
 		}
 		else {
-			debug ("Sleeping for %uus", (unsigned int)(RINGBUF_SZ
-					/ (float)(audio_get_bps()) * 100000.0));
-			xsleep (RINGBUF_SZ, audio_get_bps ());
+			/* No space in the ringbuffer; wait for the JACK process
+			 * callback to consume some data.  Use a fixed short delay
+			 * rather than xsleep(RINGBUF_SZ, audio_get_bps()): the
+			 * bytes-per-second value is 0 whenever the device
+			 * parameters have been cleared (which happens on every
+			 * pause/stop), and feeding 0 to xsleep() either aborts via
+			 * assert() (debug builds) or sleeps for ~9 hours (release
+			 * builds) - in both cases the player appears to hang while
+			 * starting a track. */
+			xsleep (1, 100); /* 10 ms */
+
+			/* If JACK stops draining the ringbuffer entirely - e.g.
+			 * the graph was suspended while we were paused/stopped and
+			 * never resumed - this loop would otherwise spin forever
+			 * and wedge the whole server.  Give up after a while and
+			 * report an output error instead of hanging unkillably. */
+			if (++stalled > 500) { /* ~5 s with no progress at all */
+				logit ("JACK is not consuming audio; giving up to "
+				       "avoid a hang.");
+				return -1;
+			}
 		}
 	}
 
